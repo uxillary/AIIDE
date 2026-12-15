@@ -4,7 +4,8 @@ import { save } from '@tauri-apps/plugin-dialog'
 import { ElmaPresence, type ElmaPresentation } from './Elma'
 import { ImageResultCard } from './ImageResultCard'
 import { ImageSetupCard } from './ImageSetupCard'
-import { aiProviders, getAgentDebugStatus, getLatestAgentTrace, setAgentDebug } from '../services/ai/ollama'
+import { CloudConnectionCard } from './CloudConnectionCard'
+import { aiProviders, configureOpenRouterSession, getAgentDebugStatus, getLatestAgentTrace, setAgentDebug } from '../services/ai/ollama'
 import { comfyUiProvider } from '../services/image/comfyui'
 import type { ChatMessage, PendingProposal, ProviderId, ProviderStatus } from '../types/ai'
 import type { ImageEngineStatus, ImageJob } from '../types/image'
@@ -90,6 +91,7 @@ export function LocalChat({ projectOpen, projectBusy, onOpenProject, onProposal,
   const [imageSubmitting, setImageSubmitting] = useState(false)
   const [imageActionJob, setImageActionJob] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
+  const [configuringCloud, setConfiguringCloud] = useState(false)
   const [checkingImage, setCheckingImage] = useState(false)
   const [configuringImage, setConfiguringImage] = useState(false)
   const [imageSetupDismissed, setImageSetupDismissed] = useState(true)
@@ -162,13 +164,31 @@ export function LocalChat({ projectOpen, projectBusy, onOpenProject, onProposal,
   }, [])
 
   function selectProvider(providerId: ProviderId) {
-    if (providerId === selectedProvider || loading) return
+    if (providerId === selectedProvider || loading || configuringCloud) return
     providerRef.current = providerId
     setSelectedProvider(providerId)
     localStorage.setItem(PROVIDER_KEY, providerId)
     setSelectedModel('')
     setStatus(null)
     void refresh(providerId)
+  }
+
+  async function configureCloud(apiKey: string | null) {
+    if (loading || configuringCloud) return
+    setConfiguringCloud(true)
+    setError(null)
+    // Invalidate any status check using the previous key.
+    statusRequestRef.current += 1
+    setStatus(null)
+    setSelectedModel('')
+    try {
+      await configureOpenRouterSession(apiKey)
+      await refresh('openrouter')
+    } catch {
+      // Credential-bearing IPC errors must never be copied into the chat or trace.
+      setError('Could not update the session key. Check your key and try again.')
+      await refresh('openrouter')
+    } finally { setConfiguringCloud(false) }
   }
 
   const refreshImage = useCallback(async () => {
@@ -300,7 +320,7 @@ export function LocalChat({ projectOpen, projectBusy, onOpenProject, onProposal,
 
   async function sendChat() {
     const content = drafts.chat.trim()
-    if (!content || !selectedModel || chatSubmitRef.current || loading || status?.state !== 'connected') return
+    if (!content || !selectedModel || chatSubmitRef.current || loading || checking || configuringCloud || status?.state !== 'connected') return
     chatSubmitRef.current = true
     const model = selectedModel
     conversationSequenceRef.current += 1
@@ -428,7 +448,7 @@ export function LocalChat({ projectOpen, projectBusy, onOpenProject, onProposal,
   }
 
   const connected = status?.state === 'connected'
-  const chatReady = projectOpen && connected && status.models.length > 0
+  const chatReady = projectOpen && connected && status.models.length > 0 && !checking && !configuringCloud
   const activeProvider = aiProviders[selectedProvider]
   const imageReady = Boolean(imageEngine?.ready) && !imageEngine?.busy && !activeImage && !loading
   const imageNeedsAttention = Boolean(imageEngine && !imageEngine.ready)
@@ -458,7 +478,7 @@ export function LocalChat({ projectOpen, projectBusy, onOpenProject, onProposal,
     <div className="chat-toolbar">
       {mode === 'chat' ? <>
         <div className="provider-state"><span className={`connection-dot ${connected ? 'connected' : ''}`} /><span>{activeProvider.name}</span><span className="connection-state">{checking ? 'Checking…' : connected ? 'Connected' : status?.error?.code === 'missing_credential' ? 'Setup required' : status?.state === 'error' ? 'Error' : 'Offline'}</span></div>
-        <div className="workspace-controls"><label htmlFor="provider">Provider</label><select id="provider" className="model-select provider-select" value={selectedProvider} disabled={loading} onChange={event => selectProvider(event.target.value as ProviderId)}><option value="ollama">Ollama</option><option value="openrouter">OpenRouter</option></select><label htmlFor="model">Model</label><select id="model" className="model-select" value={selectedModel} disabled={!chatReady || loading} onChange={event => { setSelectedModel(event.target.value); localStorage.setItem(providerModelKey(selectedProvider), event.target.value) }}><option value="">{checking ? 'Loading models…' : connected && status.models.length ? 'Select model' : status?.error?.code === 'missing_credential' ? 'Configure API key' : 'No models'}</option>{status?.models.map(model => <option key={model.id} value={model.id}>{model.name} — {model.profile.label}</option>)}</select><button className="small-button" aria-pressed={debug} disabled={loading} onClick={() => void toggleDebug()}><span aria-hidden="true">›_</span> Debug {debug ? 'on' : 'off'}</button><button className="icon-button" aria-label={`Retry ${activeProvider.name} connection`} title="Retry connection" onClick={() => void refresh()} disabled={checking || loading}>↻</button></div>
+        <div className="workspace-controls"><label htmlFor="provider">Provider</label><select id="provider" className="model-select provider-select" value={selectedProvider} disabled={loading || configuringCloud} onChange={event => selectProvider(event.target.value as ProviderId)}><option value="ollama">Ollama</option><option value="openrouter">OpenRouter</option></select><label htmlFor="model">Model</label><select id="model" className="model-select" value={selectedModel} disabled={!chatReady || loading} onChange={event => { setSelectedModel(event.target.value); localStorage.setItem(providerModelKey(selectedProvider), event.target.value) }}><option value="">{checking ? 'Loading models…' : connected && status.models.length ? 'Select model' : status?.error?.code === 'missing_credential' ? 'Configure API key' : 'No models'}</option>{status?.models.map(model => <option key={model.id} value={model.id}>{model.name} — {model.profile.label}</option>)}</select><button className="small-button" aria-pressed={debug} disabled={loading} onClick={() => void toggleDebug()}><span aria-hidden="true">›_</span> Debug {debug ? 'on' : 'off'}</button><button className="icon-button" aria-label={`Retry ${activeProvider.name} connection`} title="Retry connection" onClick={() => void refresh()} disabled={checking || loading || configuringCloud}>↻</button></div>
       </> : <>
         <div className="provider-state"><span className={`connection-dot ${imageEngine?.engineStatus === 'reachable' || imageEngine?.engineStatus === 'busy' ? 'connected' : ''}`} /><span>{comfyUiProvider.name}</span><span className="connection-state">{imageConnectionLabel(imageEngine, checkingImage)}</span></div>
         <div className="workspace-controls"><span className="image-model-label">{imageEngine?.model.displayName ?? 'SDXL 1.0 Base'} · {imageEngine?.checkpoint ?? 'sd_xl_base_1.0.safetensors'}</span><button className="small-button" onClick={() => setImageSetupDismissed(false)}>{imageNeedsAttention ? imageEngine?.engineStatus === 'unavailable' ? 'Connect / reconnect' : 'Configure' : 'Details'}</button><button className="icon-button" aria-label="Retry ComfyUI readiness" title="Retry readiness" onClick={() => void refreshImage()} disabled={checkingImage || imageSubmitting}>↻</button></div>
@@ -515,16 +535,19 @@ export function LocalChat({ projectOpen, projectBusy, onOpenProject, onProposal,
       <div className="chat-notice">
         {mode === 'image'
           ? `Generated images stay temporary until you approve ${projectOpen ? 'a project save or Save As.' : 'a Save As destination.'}`
-          : 'Elma can inspect your project and prepare changes. Files are modified only after you approve.'}
+          : selectedProvider === 'openrouter'
+            ? 'Cloud mode · Prompts, chat history and inspected code go to OpenRouter and your model provider. Model charges may apply. Changes need your approval.'
+            : 'Elma can inspect your project and prepare changes. Files are modified only after you approve.'}
       </div>
     )}
 
     {primaryElma && <ElmaPresence {...primaryElma} />}
     <div className="chat-history">
+      {mode === 'chat' && selectedProvider === 'openrouter' && <CloudConnectionCard status={status} busy={checking || loading || configuringCloud} onConfigure={configureCloud} />}
       {!projectOpen && mode === 'chat' && messages.length === 0 && <div className="chat-empty welcome-state"><span className="eyebrow">LOCAL-FIRST CODING COMPANION</span><h2>Open a project and we'll take a look</h2><p>Elma can inspect your project, prepare focused changes, or switch to Image without opening a folder.</p><button className="primary-button" disabled={projectBusy} onClick={onOpenProject}><span aria-hidden="true">▣</span> {projectBusy ? 'Opening…' : 'Open project'}</button></div>}
       {projectOpen && mode === 'chat' && !status && <div className="chat-empty">Checking {activeProvider.name} availability…</div>}
       {projectOpen && mode === 'chat' && status?.state === 'offline' && <div className="chat-empty"><h2>{activeProvider.name} not detected</h2><p>{status.error?.message}</p><button className="primary-button" onClick={() => void refresh()} disabled={checking}>Retry</button></div>}
-      {projectOpen && mode === 'chat' && status?.state === 'error' && <div className="chat-empty"><h2>{status.error?.code === 'missing_credential' ? 'OpenRouter setup required' : `${activeProvider.name} connection issue`}</h2><p>{status.error?.message}</p><button className="primary-button" onClick={() => void refresh()} disabled={checking}>Retry</button></div>}
+      {projectOpen && mode === 'chat' && selectedProvider !== 'openrouter' && status?.state === 'error' && <div className="chat-empty"><h2>{activeProvider.name} connection issue</h2><p>{status.error?.message}</p><button className="primary-button" onClick={() => void refresh()} disabled={checking}>Retry</button></div>}
       {projectOpen && mode === 'chat' && connected && !status.models.length && <div className="chat-empty"><h2>No models available</h2><p>{activeProvider.name} is connected, but no models are available. Retry after checking this provider's model configuration.</p></div>}
       {mode === 'image' && !imageEngine && <div className="chat-empty">Checking the ComfyUI engine and selected model…</div>}
       {mode === 'image' && imageEngine && !imageSetupDismissed && !activeImage && <ImageSetupCard status={imageEngine} checking={checkingImage} saving={configuringImage} onRetry={() => void refreshImage()} onConnect={configureImage} onDismiss={() => setImageSetupDismissed(true)} />}

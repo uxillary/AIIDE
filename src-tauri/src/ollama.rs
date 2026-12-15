@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, State};
 use crate::editing::{self, EditDispatch, RequestIntent, SemanticEditRoute};
 use crate::model_profiles;
-use crate::model_provider::{InferenceRequest, InferenceResponse, ModelMessage, ModelProvider, ProviderErrorKind, SelectedProvider, OLLAMA_PROVIDER_ID};
+use crate::model_provider::{InferenceRequest, InferenceResponse, ModelMessage, ModelProvider, ProviderCredentials, ProviderErrorKind, SelectedProvider, OLLAMA_PROVIDER_ID};
 use crate::project::OpenProject;
 use crate::repository::{self, Activity, PendingChanges, PendingProposal, ProposedReplacement, ToolRequest};
 use crate::repository::candidates::{CandidateRegistry, CandidateRole};
@@ -606,25 +606,25 @@ async fn conversational_turn(provider: &impl ModelProvider, model: &str, prompt:
 }
 
 #[tauri::command]
-pub async fn ollama_status(provider_id: Option<String>) -> ProviderStatus {
+pub async fn ollama_status(provider_id: Option<String>, credentials: State<'_, ProviderCredentials>) -> Result<ProviderStatus, String> {
     let provider_id = selected_provider_id(provider_id.as_deref());
-    let provider = match SelectedProvider::from_id(provider_id, Duration::from_secs(4)) {
+    let provider = match credentials.provider(provider_id, Duration::from_secs(4)) {
         Ok(provider) => provider,
-        Err(error) => return ProviderStatus {
+        Err(error) => return Ok(ProviderStatus {
             state: "error",
             models: vec![],
             error: Some(ProviderError {
                 code: if error.kind == ProviderErrorKind::MissingCredential { "missing_credential" } else { "provider_unavailable" },
-                message: if error.kind == ProviderErrorKind::MissingCredential { "OpenRouter requires OPENROUTER_API_KEY in the AIIDE process environment." }
+                message: if error.kind == ProviderErrorKind::MissingCredential { "Enter your API key to connect OpenRouter for this session." }
                     else if provider_id == OLLAMA_PROVIDER_ID { "Could not prepare the Ollama connection." }
                     else { "The selected AI provider is not configured or supported." },
             }),
-        },
+        }),
     };
     if provider_id == OLLAMA_PROVIDER_ID && !provider.is_available().await {
-        return ProviderStatus { state: "offline", models: vec![], error: Some(ProviderError { code: "unavailable", message: "Ollama not detected. Start Ollama and try again." }) };
+        return Ok(ProviderStatus { state: "offline", models: vec![], error: Some(ProviderError { code: "unavailable", message: "Ollama not detected. Start Ollama and try again." }) });
     }
-    match provider.installed_models().await {
+    Ok(match provider.installed_models().await {
         Ok(models) => ProviderStatus { state: "connected", models: models.into_iter().filter(|model| !model.is_empty()).map(|model| ModelInfo { id: model.clone(), profile: model_profiles::resolve(&model), name: model }).collect(), error: None },
         Err(error) if provider_id == OLLAMA_PROVIDER_ID && error.kind == ProviderErrorKind::MalformedResponse => ProviderStatus { state: "error", models: vec![], error: Some(ProviderError { code: "malformed_response", message: "Ollama returned an invalid model list." }) },
         Err(_) if provider_id == OLLAMA_PROVIDER_ID => ProviderStatus { state: "error", models: vec![], error: Some(ProviderError { code: "model_list_failed", message: "Ollama is connected, but its model list could not be loaded." }) },
@@ -632,15 +632,20 @@ pub async fn ollama_status(provider_id: Option<String>) -> ProviderStatus {
             state: "error",
             models: vec![],
             error: Some(ProviderError {
-                code: if error.kind == ProviderErrorKind::MissingCredential { "missing_credential" } else { "provider_unavailable" },
-                message: if error.kind == ProviderErrorKind::MissingCredential { "OpenRouter requires OPENROUTER_API_KEY in the AIIDE process environment." } else { "OpenRouter could not load its model list. Check its configuration and retry." },
+                code: match error.kind { ProviderErrorKind::MissingCredential => "missing_credential", ProviderErrorKind::Authentication => "authentication", ProviderErrorKind::RateLimited => "rate_limited", _ => "provider_unavailable" },
+                message: match error.kind {
+                    ProviderErrorKind::MissingCredential => "Enter your API key to connect OpenRouter for this session.",
+                    ProviderErrorKind::Authentication => "OpenRouter rejected this API key. Check it and reconnect.",
+                    ProviderErrorKind::RateLimited => "OpenRouter rate limit reached. Wait a moment and retry.",
+                    _ => "OpenRouter could not load its model list. Check your connection and retry.",
+                },
             }),
         },
-    }
+    })
 }
 
 #[tauri::command]
-pub async fn ollama_chat(model: String, messages: Vec<ChatMessage>, provider_id: Option<String>, open_project: State<'_, OpenProject>, pending: State<'_, PendingChanges>, debug: State<'_, AgentDebug>, app: tauri::AppHandle) -> Result<ChatResponse, String> {
+pub async fn ollama_chat(model: String, messages: Vec<ChatMessage>, provider_id: Option<String>, credentials: State<'_, ProviderCredentials>, open_project: State<'_, OpenProject>, pending: State<'_, PendingChanges>, debug: State<'_, AgentDebug>, app: tauri::AppHandle) -> Result<ChatResponse, String> {
     let root = open_project.0.lock().map_err(|_| "Project state unavailable")?.clone();
     let provider_id = selected_provider_id(provider_id.as_deref());
     let started = Instant::now();
@@ -655,7 +660,10 @@ pub async fn ollama_chat(model: String, messages: Vec<ChatMessage>, provider_id:
         let started_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_millis()).unwrap_or(0);
         debug_log(Some(trace), "agent", format!("==================================================\nAIIDE AGENT DEBUG TRACE\nTrace version: 2\nRequest: #{request}\nStarted at Unix ms: {started_at}\nProvider: {provider_id}\nModel: {model}\nProject open: {}\nPrompt and response content: omitted\nCore agent instructions: included on agent turns\nDefault personality: included only on final conversational turns\n==================================================", root.is_some()));
     }
-    let result = run_agent(provider_id, model, messages, root, Some(&pending), Some(&app), trace.as_ref()).await;
+    let result = match credentials.provider(provider_id, Duration::from_secs(120)) {
+        Ok(provider) => run_agent_with_provider(&provider, model, messages, root, Some(&pending), Some(&app), trace.as_ref()).await,
+        Err(error) => Err(error.to_string()),
+    };
     if let Some(trace) = trace {
         if let Err(error) = &result { debug_log(Some(&trace), "final", format!("FAILED\n{error}")); }
         usage_summary(&trace);

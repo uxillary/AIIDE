@@ -1,12 +1,47 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub(crate) const OLLAMA_PROVIDER_ID: &str = "ollama";
 pub(crate) const OPENROUTER_PROVIDER_ID: &str = "openrouter";
 const OLLAMA_BASE: &str = "http://127.0.0.1:11434";
 const OPENROUTER_BASE: &str = "https://openrouter.ai/api/v1";
+
+// Session credentials never enter project files, frontend storage, or debug traces.
+#[derive(Default)]
+pub struct ProviderCredentials(Mutex<Option<String>>);
+
+impl ProviderCredentials {
+    fn set_openrouter_key(&self, api_key: Option<String>) -> Result<(), String> {
+        let key = match api_key {
+            Some(value) => {
+                let value = value.trim();
+                if value.is_empty() || value.len() > 4096 || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+                    return Err("Enter a valid OpenRouter API key without spaces or control characters.".into());
+                }
+                Some(value.to_owned())
+            }
+            None => None,
+        };
+        *self.0.lock().map_err(|_| "Provider credentials unavailable.")? = key;
+        Ok(())
+    }
+
+    pub(crate) fn provider(&self, id: &str, timeout: Duration) -> Result<SelectedProvider, ProviderFailure> {
+        if id == OPENROUTER_PROVIDER_ID {
+            let key = self.0.lock().map_err(|_| ProviderFailure::new(ProviderErrorKind::Api, "Provider credentials unavailable."))?.clone();
+            if key.is_some() { return OpenRouterProvider::from_optional_key(timeout, key).map(SelectedProvider::OpenRouter); }
+        }
+        SelectedProvider::from_id(id, timeout)
+    }
+}
+
+#[tauri::command]
+pub fn configure_openrouter_session(api_key: Option<String>, credentials: tauri::State<'_, ProviderCredentials>) -> Result<(), String> {
+    credentials.set_openrouter_key(api_key)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ProviderLocality { Local, Remote }
@@ -213,7 +248,7 @@ impl OpenRouterProvider {
 
     fn from_optional_key(timeout: Duration, api_key: Option<String>) -> Result<Self, ProviderFailure> {
         let api_key = api_key.filter(|value| !value.trim().is_empty()).ok_or_else(|| {
-            ProviderFailure::new(ProviderErrorKind::MissingCredential, "OpenRouter requires the OPENROUTER_API_KEY environment variable.")
+            ProviderFailure::new(ProviderErrorKind::MissingCredential, "Connect OpenRouter with your API key, or configure OPENROUTER_API_KEY before launching AIIDE.")
         })?;
         let client = reqwest::Client::builder().timeout(timeout).build()
             .map_err(|_| ProviderFailure::new(ProviderErrorKind::Transport, "Could not prepare the OpenRouter connection."))?;
@@ -226,6 +261,14 @@ struct OpenRouterModels { data: Vec<OpenRouterModel> }
 
 #[derive(Deserialize)]
 struct OpenRouterModel { id: String }
+
+fn validate_openrouter_key_response(status: u16, body: &Value) -> Result<(), ProviderFailure> {
+    if !(200..300).contains(&status) { return Err(openrouter_error(status, None)); }
+    if !body.get("data").is_some_and(Value::is_object) {
+        return Err(ProviderFailure::new(ProviderErrorKind::MalformedResponse, "OpenRouter returned invalid key information."));
+    }
+    Ok(())
+}
 
 #[derive(Serialize)]
 struct OpenRouterPayload<'a> {
@@ -276,7 +319,7 @@ fn openrouter_error(status: u16, message: Option<&str>) -> ProviderFailure {
         value.contains("model") || value.contains("endpoint")
     });
     match status {
-        401 => ProviderFailure::new(ProviderErrorKind::Authentication, "OpenRouter authentication failed. Check OPENROUTER_API_KEY."),
+        401 => ProviderFailure::new(ProviderErrorKind::Authentication, "OpenRouter authentication failed. Check your API key."),
         403 => ProviderFailure::new(ProviderErrorKind::Api, "OpenRouter rejected the request."),
         429 => ProviderFailure::new(ProviderErrorKind::RateLimited, "OpenRouter rate limit reached. Try again later."),
         404 => ProviderFailure::new(ProviderErrorKind::InvalidModel, "The selected OpenRouter model is unavailable or invalid."),
@@ -388,6 +431,16 @@ impl ModelProvider for OpenRouterProvider {
     async fn is_available(&self) -> bool { true }
 
     async fn installed_models(&self) -> Result<Vec<String>, ProviderFailure> {
+        // The public model catalogue alone does not establish that a key is valid.
+        let key_response = self.client.get(format!("{OPENROUTER_BASE}/key"))
+            .bearer_auth(&self.api_key).send().await
+            .map_err(|_| ProviderFailure::new(ProviderErrorKind::Transport, "OpenRouter could not be reached. Try again."))?;
+        let key_status = key_response.status().as_u16();
+        if !key_response.status().is_success() { return Err(openrouter_error(key_status, None)); }
+        let key_body = key_response.json::<Value>().await.map_err(|_| {
+            ProviderFailure::new(ProviderErrorKind::MalformedResponse, "OpenRouter returned invalid key information.")
+        })?;
+        validate_openrouter_key_response(key_status, &key_body)?;
         let response = self.client.get(format!("{OPENROUTER_BASE}/models"))
             .bearer_auth(&self.api_key).send().await
             .map_err(|_| ProviderFailure::new(ProviderErrorKind::Transport, "OpenRouter could not be reached. Try again."))?;
@@ -458,6 +511,44 @@ mod tests {
         assert_eq!(error.kind, ProviderErrorKind::Authentication);
         assert!(!error.to_string().contains(secret));
         assert_eq!(provider.metadata(), ProviderMetadata { id: "openrouter", locality: ProviderLocality::Remote });
+    }
+
+    #[test]
+    fn session_credentials_route_only_to_openrouter_and_can_be_cleared() {
+        let credentials = ProviderCredentials::default();
+        credentials.set_openrouter_key(Some("  sk-or-session-test  ".into())).unwrap();
+        let provider = credentials.provider(OPENROUTER_PROVIDER_ID, Duration::from_secs(1)).unwrap();
+        let SelectedProvider::OpenRouter(provider) = provider else { panic!("expected OpenRouter") };
+        assert_eq!(provider.api_key, "sk-or-session-test");
+        assert!(matches!(credentials.provider(OLLAMA_PROVIDER_ID, Duration::from_secs(1)), Ok(SelectedProvider::Ollama(_))));
+        credentials.set_openrouter_key(None).unwrap();
+        assert!(credentials.0.lock().unwrap().is_none(), "clearing removes the session override; environment fallback remains unchanged");
+    }
+
+    #[test]
+    fn invalid_session_credentials_preserve_the_existing_key_and_do_not_leak_input() {
+        let credentials = ProviderCredentials::default();
+        credentials.set_openrouter_key(Some("sk-or-existing".into())).unwrap();
+        for invalid in [String::new(), "sk-or-secret\r\nheader".into(), "sk-or-secret with spaces".into(), "x".repeat(4097)] {
+            let error = credentials.set_openrouter_key(Some(invalid.clone())).unwrap_err();
+            if !invalid.is_empty() { assert!(!error.contains(&invalid)); }
+            assert_eq!(credentials.0.lock().unwrap().as_deref(), Some("sk-or-existing"));
+        }
+    }
+
+    #[test]
+    fn openrouter_key_validation_requires_authenticated_metadata_and_keeps_errors_safe() {
+        assert!(validate_openrouter_key_response(200, &serde_json::json!({"data": {"label": "private-key-label"}})).is_ok());
+        for (status, body, kind) in [
+            (401, serde_json::json!({"error": {"message": "private-key-label"}}), ProviderErrorKind::Authentication),
+            (429, serde_json::json!({}), ProviderErrorKind::RateLimited),
+            (200, serde_json::json!({"error": "private-key-label"}), ProviderErrorKind::MalformedResponse),
+            (200, serde_json::json!({"data": null}), ProviderErrorKind::MalformedResponse),
+        ] {
+            let error = validate_openrouter_key_response(status, &body).unwrap_err();
+            assert_eq!(error.kind, kind);
+            assert!(!error.to_string().contains("private-key-label"));
+        }
     }
 
     #[test]

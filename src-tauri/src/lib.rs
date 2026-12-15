@@ -19,11 +19,13 @@ pub fn run() {
         .manage(project::OpenProject::default())
         .manage(repository::PendingChanges::default())
         .manage(ollama::AgentDebug::default())
+        .manage(model_provider::ProviderCredentials::default())
         .manage(image_generation::ImageGenerationState::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             project::inspect_project,
             ollama::ollama_status,
+            model_provider::configure_openrouter_session,
             ollama::ollama_chat,
             ollama::set_agent_debug,
             ollama::agent_debug_status,

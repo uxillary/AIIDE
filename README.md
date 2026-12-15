@@ -16,7 +16,13 @@ AIIDE is not a full IDE and is not yet a standalone end-user install. The curren
 
 The Rust/Tauri backend is the trusted boundary. Model output, paths, source selection, and generated content are untrusted until AIIDE validates them. Current editing remains deliberately limited and is not evidence of broad real-world reliability.
 
-OpenRouter has a tested Rust provider and can be exercised by the benchmark CLI, but the desktop interface currently exposes Ollama only. GitHub authentication, issues, pull requests, push, remote mutations, controlled project commands, multi-file changes, and a general settings/onboarding flow are not implemented.
+The desktop provider selector supports Ollama and OpenRouter. OpenRouter can use a session-only API key entered in the app, or an existing `OPENROUTER_API_KEY` launch environment variable. Live cloud-model quality and the complete cloud edit flow still require acceptance. GitHub authentication, issues, pull requests, push, remote mutations, controlled project commands, multi-file changes, and a general settings/onboarding flow are not implemented.
+
+## Connect OpenRouter
+
+Choose **OpenRouter** in the provider selector, enter your API key in the connection card, and select **Connect**. AIIDE checks the key and loads the model list without sending a model prompt. Open a project, select a model, and submit a request when ready.
+
+Entered keys stay in backend memory until AIIDE closes; they are not saved to project files or browser storage. **Session key options → Clear session key** removes the entered key and restores any launch environment key. Cloud requests send prompts, conversation history, and inspected project content to OpenRouter and the selected model provider; model charges may apply. File changes still require review and approval.
 
 ## Image-generation branch
 

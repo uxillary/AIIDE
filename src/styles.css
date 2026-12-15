@@ -168,6 +168,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .composer-hint kbd { border: 1px solid #303a34; border-bottom-color: #222923; background: #111512; padding: 1px 5px; color: #a9b8ae; font-family: ui-monospace, monospace; font-size: 10px; }
 .composer-hint span { color: #434943; }
 
+/* Cloud connection */
+.cloud-connection-card { width: min(100%, 560px); margin: 20px auto; border: 1px solid #3c4c43; border-radius: 7px; background: #121713; padding: 16px; color: #aaa39b; font-size: 12px; line-height: 1.55; }
+.cloud-connection-card > summary { display: flex; align-items: center; gap: 9px; cursor: pointer; color: #e9e5df; }
+.cloud-connection-card > summary::after { content: '⌄'; color: #a6c5b3; }
+.cloud-connection-card[open] > summary::after { content: '⌃'; }
+.cloud-connection-card > summary > span:first-child { color: #7fd99d; font-size: 22px; }
+.cloud-connection-badge { margin-left: auto; color: #a6c5b3; font-size: 10px; }
+.cloud-route { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 20px 0 14px; color: #729280; }
+.cloud-route > span:nth-child(odd) { display: grid; justify-items: center; gap: 5px; color: #d5dfd8; font-size: 11px; }
+.cloud-route > span > span { display: grid; place-items: center; width: 44px; height: 40px; border: 1px solid #3d5949; border-radius: 8px; background: #1a271f; color: #8cdda9; font-size: 23px; }
+.cloud-key-form { display: grid; gap: 6px; margin: 16px 0 10px; }
+.cloud-key-form label { color: #a6c5b3; font-size: 11px; }
+.cloud-key-form > div { display: flex; gap: 8px; }
+.cloud-key-form input { min-width: 0; flex: 1; border: 1px solid #38443d; border-radius: 5px; background: #1a1f1c; padding: 9px; color: #eeeae4; font-size: 12px; }
+.cloud-key-form small { color: #aaa39b; font-size: 11px; }
+.cloud-connection-message { border-left: 2px solid #9c8554; padding-left: 9px; color: #d7be8b; }
+.cloud-key-options { margin-top: 12px; color: #9aa69e; font-size: 11px; }
+.cloud-key-options summary { cursor: pointer; }
+
 /* Image generation */
 .image-setup-card { max-width: 620px; margin: 28px auto; border: 1px solid #3c4c43; border-radius: 7px; background: #121713; padding: 18px; color: #aaa39b; font-size: 12px; line-height: 1.55; }
 .image-setup-card .eyebrow { display: block; margin-bottom: 6px; color: #7fd99d; font-family: ui-monospace, monospace; font-size: 9px; font-weight: 750; letter-spacing: .12em; }

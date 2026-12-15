@@ -18,6 +18,8 @@ export const aiProviders: Record<ProviderId, AIProvider> = {
 
 export const ollamaProvider = aiProviders.ollama
 
+export const configureOpenRouterSession = (apiKey: string | null) => invoke<void>('configure_openrouter_session', { apiKey })
+
 export const getAgentDebugStatus = () => invoke<AgentDebugStatus>('agent_debug_status')
 export const setAgentDebug = (enabled: boolean) => invoke<AgentDebugStatus>('set_agent_debug', { enabled })
 export const getLatestAgentTrace = () => invoke<string | null>('latest_agent_trace')
